@@ -848,6 +848,18 @@ When urban planners integrate native flora into architectural infrastructure, ci
         return `rgba(${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255}, ${alpha})`;
       }
 
+      function lemmatize(word) {
+        const w = String(word || '').toLowerCase().trim();
+        if (w.length <= 3) return w;
+        if (w.endsWith('ies') && w.length > 4) return w.slice(0, -3) + 'y';
+        if (w.endsWith('ied') && w.length > 4) return w.slice(0, -3) + 'y';
+        if (w.endsWith('ing') && w.length > 5) return w.slice(0, -3);
+        if (w.endsWith('ed') && w.length > 4) return w.slice(0, -2);
+        if (w.endsWith('es') && w.length > 4) return w.slice(0, -2);
+        if (w.endsWith('s') && !w.endsWith('ss') && w.length > 3) return w.slice(0, -1);
+        return w;
+      }
+
       let toastTimer = null;
       function showToast(msg) {
         const el = document.getElementById('toast-notification');
@@ -936,7 +948,6 @@ When urban planners integrate native flora into architectural infrastructure, ci
             s.sIndex = sentCount++;
             wordCount += s.words.length;
             sentMap.set(s.id, s);
-            // Reset vocab flag before re-applying from vocabList (Single Source of Truth)
             s.words.forEach(w => { w.isVocab = false; });
           });
         });
@@ -946,8 +957,10 @@ When urban planners integrate native flora into architectural infrastructure, ci
           const s = sentMap.get(v.sentId);
           v.sentenceNumber = s.sIndex + 1;
           v.sentenceText = s.enText;
-          if (s.words[v.wordIdx]) {
-            s.words[v.wordIdx].isVocab = true;
+          const startIdx = v.wordIdx || 0;
+          const endIdx = typeof v.endWordIdx === 'number' ? v.endWordIdx : startIdx;
+          for (let i = startIdx; i <= endIdx; i++) {
+            if (s.words[i]) s.words[i].isVocab = true;
           }
         });
 
@@ -1449,6 +1462,44 @@ When urban planners integrate native flora into architectural infrastructure, ci
       let isDrawing = false;
       let currentPoints = [];
 
+      function getCanvasPoint(e) {
+        if (!canvas) return { x: 0, y: 0 };
+        const rect = canvas.getBoundingClientRect();
+        const src = e.touches && e.touches.length ? e.touches[0] : e;
+        return { x: src.clientX - rect.left, y: src.clientY - rect.top };
+      }
+
+      if (canvas) {
+        const startDraw = (e) => {
+          if (store.tool === 'inspect') return;
+          e.preventDefault();
+          isDrawing = true;
+          currentPoints = [getCanvasPoint(e)];
+          redrawCanvas();
+        };
+        const moveDraw = (e) => {
+          if (!isDrawing) return;
+          e.preventDefault();
+          currentPoints.push(getCanvasPoint(e));
+          redrawCanvas();
+        };
+        const endDraw = () => {
+          if (!isDrawing) return;
+          isDrawing = false;
+          const pts = [...currentPoints];
+          currentPoints = [];
+          if (store.tool === 'pen') processPenStroke(pts);
+          else if (store.tool === 'vocab') processVocabStroke(pts);
+          else if (store.tool === 'eraser') processEraserStroke(pts);
+        };
+        canvas.addEventListener('mousedown', startDraw);
+        canvas.addEventListener('mousemove', moveDraw);
+        window.addEventListener('mouseup', endDraw);
+        canvas.addEventListener('touchstart', startDraw, { passive: false });
+        canvas.addEventListener('touchmove', moveDraw, { passive: false });
+        window.addEventListener('touchend', endDraw);
+      }
+
       function resizeCanvas() {
         if (!canvas || !ctx) return;
         const paper = document.getElementById('workspace-paper');
@@ -1646,11 +1697,21 @@ When urban planners integrate native flora into architectural infrastructure, ci
         const hits = findIntersectedTokens(points);
         if (!hits.length) { redrawCanvas(); return; }
         pushUndo();
+
+        const bySent = new Map();
         hits.forEach(el => {
-          const sentId = el.dataset.sentId;
-          const wordIdx = parseInt(el.dataset.wordIdx, 10);
-          registerVocab(sentId, wordIdx);
+          const sId = el.dataset.sentId;
+          const wIdx = parseInt(el.dataset.wordIdx, 10);
+          if (!bySent.has(sId)) bySent.set(sId, []);
+          bySent.get(sId).push(wIdx);
         });
+
+        bySent.forEach((indices, sentId) => {
+          const startIdx = Math.min(...indices);
+          const endIdx = Math.max(...indices);
+          registerVocabPhrase(sentId, startIdx, endIdx);
+        });
+
         renderAll();
         saveLocal(false);
       }
@@ -1693,80 +1754,79 @@ When urban planners integrate native flora into architectural infrastructure, ci
         }
       }
 
-      if (canvas) {
-        canvas.addEventListener('pointerdown', (e) => {
-          if (store.tool === 'inspect') return;
-          isDrawing = true;
-          canvas.setPointerCapture(e.pointerId);
-          const r = canvas.getBoundingClientRect();
-          currentPoints = [{ x: e.clientX - r.left, y: e.clientY - r.top }];
-          redrawCanvas();
-        });
-        canvas.addEventListener('pointermove', (e) => {
-          if (!isDrawing) return;
-          const r = canvas.getBoundingClientRect();
-          currentPoints.push({ x: e.clientX - r.left, y: e.clientY - r.top });
-          redrawCanvas();
-        });
-        const endPointer = (e) => {
-          if (!isDrawing) return;
-          isDrawing = false;
-          try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
-          const pts = [...currentPoints];
-          currentPoints = [];
-          if (store.tool === 'pen') processPenStroke(pts);
-          else if (store.tool === 'vocab') processVocabStroke(pts);
-          else if (store.tool === 'eraser') processEraserStroke(pts);
-        };
-        canvas.addEventListener('pointerup', endPointer);
-        canvas.addEventListener('pointercancel', endPointer);
-      }
-
-      // -----------------------------------------------------------------------
-      // 7. VOCABULARY MANAGEMENT
-      // -----------------------------------------------------------------------
-      function lemmatize(word) {
-        const w = word.toLowerCase();
-        if (LOCAL_DICTIONARY[w]) return w;
-        if (w.endsWith('ies') && w.length > 4) return w.slice(0, -3) + 'y';
-        if (w.endsWith('es') && w.length > 3) return w.slice(0, -2);
-        if (w.endsWith('s') && !w.endsWith('ss') && w.length > 3) return w.slice(0, -1);
-        if (w.endsWith('ed') && w.length > 4) return w.slice(0, -2);
-        if (w.endsWith('ing') && w.length > 5) return w.slice(0, -3);
-        return w;
-      }
-
-      function registerVocab(sentId, wordIdx) {
+      function registerVocabPhrase(sentId, startIdx, endIdx) {
         const sent = findSentenceById(sentId);
-        const wObj = sent?.words?.[wordIdx];
-        if (!sent || !wObj) return;
-        const clean = wObj.cleanWord || wObj.text.replace(/[^a-zA-Z'-]/g, '');
-        if (!clean) return;
+        if (!sent) return;
+        const s = Math.max(0, Math.min(startIdx, endIdx));
+        const e = Math.min(sent.words.length - 1, Math.max(startIdx, endIdx));
+        const slice = sent.words.slice(s, e + 1);
+        if (!slice.length) return;
 
-        const existing = store.vocabList.find(v => v.sentId === sentId && v.wordIdx === wordIdx);
-        if (existing) {
-          focusVocabCard(existing.id);
+        const cleanPhrase = slice
+          .map((w, idx) => {
+            if (idx === 0) return w.text.replace(/^[^a-zA-Z0-9]+/, '');
+            if (idx === slice.length - 1) return w.text.replace(/[^a-zA-Z0-9'-]+$/, '');
+            return w.text;
+          })
+          .join(' ')
+          .replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9'-]+$/g, '')
+          .trim();
+        if (!cleanPhrase) return;
+
+        const exact = store.vocabList.find(v => {
+          const vEnd = typeof v.endWordIdx === 'number' ? v.endWordIdx : v.wordIdx;
+          return v.sentId === sentId && v.wordIdx === s && vEnd === e;
+        });
+        if (exact) {
+          focusVocabCard(exact.id);
           return;
         }
 
-        const lower = clean.toLowerCase();
-        const lemma = lemmatize(lower);
-        const dict = LOCAL_DICTIONARY[lower] || LOCAL_DICTIONARY[lemma];
+        let mergedStart = s;
+        let mergedEnd = e;
+        store.vocabList = store.vocabList.filter(v => {
+          if (v.sentId !== sentId) return true;
+          const vEnd = typeof v.endWordIdx === 'number' ? v.endWordIdx : v.wordIdx;
+          const overlaps = !(vEnd < mergedStart || v.wordIdx > mergedEnd);
+          if (overlaps) {
+            mergedStart = Math.min(mergedStart, v.wordIdx);
+            mergedEnd = Math.max(mergedEnd, vEnd);
+            return false;
+          }
+          return true;
+        });
+
+        const mergedSlice = sent.words.slice(mergedStart, mergedEnd + 1);
+        const finalPhrase = mergedSlice
+          .map((w, idx) => {
+            if (idx === 0) return w.text.replace(/^[^a-zA-Z0-9]+/, '');
+            if (idx === mergedSlice.length - 1) return w.text.replace(/[^a-zA-Z0-9'-]+$/, '');
+            return w.text;
+          })
+          .join(' ')
+          .replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9'-]+$/g, '')
+          .trim();
+
+        const isPhrase = mergedEnd > mergedStart;
+        const lower = finalPhrase.toLowerCase();
+        const lemma = isPhrase ? lower : lemmatize(lower);
+        const dict = !isPhrase ? (LOCAL_DICTIONARY[lower] || LOCAL_DICTIONARY[lemma]) : null;
 
         store.vocabList.push({
           id: uid('vocab'),
           sentId: sent.id,
-          wordIdx,
+          wordIdx: mergedStart,
+          endWordIdx: mergedEnd,
           sentenceNumber: sent.sIndex + 1,
-          cleanWord: clean,
+          cleanWord: finalPhrase,
           lemma,
-          pos: dict ? dict.pos : '語彙',
+          pos: dict ? dict.pos : (isPhrase ? '熟語・フレーズ' : '語彙'),
           contextMeaning: dict ? dict.ctx : '（チャット対訳連携で取得可能）',
-          explanation: dict ? dict.exp : `S${sent.sIndex + 1} の文脈で使用されています。`,
-          dictMeaning: dict ? dict.dict : '1. 【語彙】「チャット対訳連携」でWeb辞書準拠の意味を生成できます',
+          explanation: dict ? dict.exp : `S${sent.sIndex + 1} の文脈で使用されている${isPhrase ? '連続表現' : '語彙'}です。`,
+          dictMeaning: dict ? dict.dict : `1. 【${isPhrase ? '熟語' : '語彙'}】「チャット対訳連携」でWeb辞書準拠の意味を生成できます`,
           sentenceText: sent.enText
         });
-        showToast(`「${clean}」を単語リストに追加しました`);
+        showToast(`「${finalPhrase}」を${isPhrase ? '連続フレーズとして' : ''}単語リストに追加しました`);
       }
 
       function focusVocabCard(vocabId) {
@@ -1985,7 +2045,7 @@ When urban planners integrate native flora into architectural infrastructure, ci
         const targets = getScopedSentences();
         const targetIds = new Set(targets.map(s => s.id));
         const scopedVocab = store.vocabList.filter(v => targetIds.has(v.sentId));
-        const wordListStr = scopedVocab.map(v => `${v.cleanWord} (S${v.sentenceNumber})`).join(', ');
+        const wordListStr = scopedVocab.map(v => `"${v.cleanWord}" (sentenceNumber: ${v.sentenceNumber}, lemma: ${v.lemma})`).join(', ');
         const minS = targets[0]?.sIndex ?? 0;
         const maxS = targets[targets.length - 1]?.sIndex ?? 0;
 
@@ -1994,7 +2054,8 @@ When urban planners integrate native flora into architectural infrastructure, ci
 
 【厳守ルール】
 1. 出力は有効なJSONのみ（\`\`\`json ... \`\`\`）。
-2. "vocab" 配列には、登録済みの単語【${wordListStr || 'なし（空配列 [] にする）'}】のみを含め、それ以外は一切追加しないこと。
+2. "vocab" 配列には、以下の【登録済み単語リスト】に載っている語彙のみを含めること。リストに載っていない単語は絶対に追加しないこと（該当がない場合は "vocab": [] とすること）。
+   【登録済み単語リスト】: ${wordListStr || 'なし（必ず "vocab": [] を返すこと）'}
 3. Weblio・英辞郎・Cambridge・Merriam-Webster等を参考に、"pos"（品詞）、"contextMeaning"（①文脈訳）、"explanation"（②文脈解説）、"dictMeaning"（③番号付き一般語義 "1. 【品詞】..."）を記述すること。
 4. "alignments" の "jp" は同じ文の "jpText" 内に連続して含まれる部分文字列にすること。
 
@@ -2008,7 +2069,7 @@ ${JSON.stringify(targets.map(s => ({ sIndex: s.sIndex, words: s.words.map(w => `
     { "sIndex": ${minS}, "jpText": "自然な和訳", "alignments": [{ "en": [0, 1], "jp": "和訳内フレーズ" }] }
   ],
   "vocab": [
-    { "word": "英単語", "sentenceNumber": ${minS + 1}, "lemma": "原形", "pos": "品詞", "contextMeaning": "文脈訳", "explanation": "文脈解説", "dictMeaning": "1. 【品詞】意味1\\n2. 【品詞】意味2" }
+    { "word": "登録済み単語", "sentenceNumber": ${minS + 1}, "lemma": "原形", "pos": "品詞", "contextMeaning": "文脈訳", "explanation": "文脈解説", "dictMeaning": "1. 【品詞】意味1\\n2. 【品詞】意味2" }
   ]
 }
 \`\`\``;
@@ -2040,17 +2101,32 @@ ${JSON.stringify(targets.map(s => ({ sIndex: s.sIndex, words: s.words.map(w => `
           }
 
           let updatedVocab = 0;
+          const normalizeKey = (str) => String(str || '').toLowerCase().replace(/[^a-z0-9'\s-]/g, '').replace(/\s+/g, ' ').trim();
+
           if (Array.isArray(parsed.vocab)) {
             parsed.vocab.forEach(v => {
               if (!v.word) return;
-              const num = parseInt(v.sentenceNumber, 10) || 1;
-              const targetSent = allSents[num - 1] || scopedSents[num - 1] || scopedSents[0];
-              if (!targetSent) return;
-              const clean = v.word.toLowerCase().replace(/[^a-z'-]/g, '');
-              const exIdx = store.vocabList.findIndex(
-                ex => ex.cleanWord.toLowerCase() === clean && ex.sentenceNumber === targetSent.sIndex + 1
-              );
+              const normWord = normalizeKey(v.word);
+              const normLemma = normalizeKey(v.lemma || v.word);
+              const num = parseInt(v.sentenceNumber, 10);
+
+              // すでに単語リストに載っている単語のみを検索し、未登録語は一切追加しない
+              let exIdx = -1;
+              if (!Number.isNaN(num)) {
+                const targetSent = allSents[num - 1] || scopedSents[num - 1];
+                const targetSentNum = targetSent ? targetSent.sIndex + 1 : num;
+                exIdx = store.vocabList.findIndex(ex =>
+                  ex.sentenceNumber === targetSentNum &&
+                  (normalizeKey(ex.cleanWord) === normWord || normalizeKey(ex.lemma) === normLemma)
+                );
+              }
+              if (exIdx === -1) {
+                exIdx = store.vocabList.findIndex(ex =>
+                  normalizeKey(ex.cleanWord) === normWord || normalizeKey(ex.lemma) === normLemma
+                );
+              }
               if (exIdx === -1) return;
+
               Object.assign(store.vocabList[exIdx], {
                 lemma: v.lemma || store.vocabList[exIdx].lemma,
                 pos: v.pos || store.vocabList[exIdx].pos,
@@ -2065,7 +2141,7 @@ ${JSON.stringify(targets.map(s => ({ sIndex: s.sIndex, words: s.words.map(w => `
           renderAll();
           saveLocal(false);
           closeModal('chat-sync-modal');
-          showToast(`${updatedSents}文の対訳と ${updatedVocab}語のWeb辞書解説を更新しました`);
+          showToast(`${updatedSents}文の対訳と 登録済み${updatedVocab}語の解説を更新しました`);
         } catch (err) {
           console.error(err);
           showToast('JSONの形式が正しくありません');
@@ -2531,7 +2607,10 @@ ${JSON.stringify(targets.map(s => ({ sIndex: s.sIndex, words: s.words.map(w => `
         if (wordEl && store.tool === 'inspect') {
           const sentId = wordEl.dataset.sentId;
           const wordIdx = parseInt(wordEl.dataset.wordIdx, 10);
-          const vItem = store.vocabList.find(v => v.sentId === sentId && v.wordIdx === wordIdx);
+          const vItem = store.vocabList.find(v => {
+            const vEnd = typeof v.endWordIdx === 'number' ? v.endWordIdx : v.wordIdx;
+            return v.sentId === sentId && wordIdx >= v.wordIdx && wordIdx <= vEnd;
+          });
           if (vItem) focusVocabCard(vItem.id);
           if (store.layoutMode === 'training') {
             store.revealedTraining[sentId] = !store.revealedTraining[sentId];
