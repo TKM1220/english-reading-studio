@@ -2920,12 +2920,13 @@ When urban planners integrate native flora into architectural infrastructure, ci
       const scopedVocab = state.vocabList.filter(v => targetSentIds.has(v.sentId));
       const userMarkedWords = scopedVocab.map(v => `${v.cleanWord} (S${v.sentenceNumber})`).join(', ');
       const extraVocabNote = userMarkedWords
-        ? `（この範囲でマーク済みの単語: ${userMarkedWords} を必ず含め、さらに重要な難単語・熟語を加えて本文出現順に作成してください）`
-        : `（この範囲で重要となる難単語・熟語を4〜10語程度、本文出現順に選んでください）`;
+        ? `には、現在単語リストに登録済みの次の単語【のみ】を含め、それ以外の単語は一切追加しないでください（対象単語: ${userMarkedWords}）`
+        : `は空配列 [] にしてください（現在この範囲で単語リストに登録済みの単語がないため、新しい単語は追加しないでください）`;
 
       return `以下の英語長文の【${scopeLabel}】（0始まり単語インデックス付き）について、精読学習アプリに取り込むための対訳・英日単語対応・重要単語解説JSONを作成してください。
 
 【重要な辞書・単語リスト作成ルール】
+・"vocab" 配列には、ユーザーがあらかじめ単語リストに登録した単語（上記指定リスト）**のみ**を出力してください。リストに載っていない単語を独自に選んで追加することは**厳禁**です。
 ・単語の解説を作成する際は、必ず **Weblio英和辞典・英辞郎・Cambridge Dictionary・Merriam-Webster などのウェブ上の権威ある英和・英英辞典の記載内容を参考** にしてください。
 ・"pos" にはその文脈で機能している品詞（例: 名詞 / 動詞 / 形容詞 / 副詞 / 接続詞 / 前置詞 / 熟語）を明記してください。
 ・"contextMeaning"（①文脈中の意味）には、**この文脈における簡潔で的確な日本語訳**のみを入れてください（例: "再帰性"、"超越する"）。
@@ -2937,7 +2938,7 @@ When urban planners integrate native flora into architectural infrastructure, ci
 2. "sentences" 配列には、対象の文（sIndex: ${minS} 〜 ${maxS}）をすべて含めてください。
 3. "jpText" には文脈を踏まえた自然で正確な日本語訳を入れてください。
 4. "alignments" の各要素の "jp" は、必ず同じ文の "jpText" の中にそのまま連続して含まれる部分文字列にしてください（ホバー時の連動ハイライトに使用します）。"en" には対応する英単語のインデックス番号（整数）の配列を入れてください。
-5. "vocab" 配列 ${extraVocabNote} を作成してください。
+5. "vocab" 配列${extraVocabNote}。
 
 【英文データ（${scopeLabel}）】
 タイトル: ${state.title}
@@ -3046,36 +3047,23 @@ ${JSON.stringify(indexedSentences, null, 2)}
             if (!targetSent) return;
 
             const cleanTarget = v.word.toLowerCase().replace(/[^a-z'-]/g, '');
-            let matchedWordIdx = targetSent.words.findIndex(w => w.cleanWord.toLowerCase() === cleanTarget);
-            if (matchedWordIdx === -1) matchedWordIdx = 0;
-
-            if (targetSent.words[matchedWordIdx]) {
-              targetSent.words[matchedWordIdx].isVocab = true;
-            }
-
             const existingIdx = state.vocabList.findIndex(
               ex => ex.cleanWord.toLowerCase() === cleanTarget && ex.sentenceNumber === targetSent.sIndex + 1
             );
 
-            const vocabRecord = {
-              id: existingIdx !== -1 ? state.vocabList[existingIdx].id : `v-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-              sentId: targetSent.id,
-              wordIdx: matchedWordIdx,
-              sentenceNumber: targetSent.sIndex + 1,
-              cleanWord: v.word,
-              lemma: v.lemma || v.word.toLowerCase(),
-              pos: v.pos || '語彙',
-              contextMeaning: v.contextMeaning || '',
-              explanation: v.explanation || '',
-              dictMeaning: v.dictMeaning || '',
+            // 単語リストに既に載っている単語以外は追加しない
+            if (existingIdx === -1) return;
+
+            const existingItem = state.vocabList[existingIdx];
+            state.vocabList[existingIdx] = {
+              ...existingItem,
+              lemma: v.lemma || existingItem.lemma || v.word.toLowerCase(),
+              pos: v.pos || existingItem.pos || '語彙',
+              contextMeaning: v.contextMeaning || existingItem.contextMeaning || '',
+              explanation: v.explanation || existingItem.explanation || '',
+              dictMeaning: v.dictMeaning || existingItem.dictMeaning || '',
               sentenceText: targetSent.enText
             };
-
-            if (existingIdx !== -1) {
-              state.vocabList[existingIdx] = vocabRecord;
-            } else {
-              state.vocabList.push(vocabRecord);
-            }
             addedVocabCount++;
           });
         }
@@ -3085,7 +3073,7 @@ ${JSON.stringify(indexedSentences, null, 2)}
         renderVocabList();
         saveToLocalStorage(false);
         closeChatSyncModal();
-        showToast(`${updatedSentCount}文の対訳と ${addedVocabCount}語のWeb辞書解説（出現順）を反映しました！`);
+        showToast(`${updatedSentCount}文の対訳と、登録済み ${addedVocabCount}語のWeb辞書解説を更新しました！`);
       } catch (err) {
         console.error(err);
         showToast('JSONの形式が正しくありません。チャットのJSONブロック全体をコピーしてください');
