@@ -414,7 +414,11 @@
       </button>
 
       <span class="hidden xl:inline text-[10px] text-slate-500 ml-1.5 border-l border-slate-200 pl-2">
-        💡 上部7色で <strong>括弧の色・〇背景・文字色・下線色</strong> を変更（括弧は自動入れ子構造）
+        💡 括弧は <strong>①種類選択 → ②ペンで開始位置 → ③ペンで終了位置</strong> の3行程で配置（開き中は新規開始ロック）
+      </span>
+      <span id="pending-bracket-banner" class="hidden items-center gap-1.5 ml-1 px-2.5 py-0.5 rounded-lg bg-amber-100 text-amber-950 border border-amber-300 text-[11px] font-bold">
+        <span id="pending-bracket-text">括弧を開きました：終了位置をペンで書き込んでください</span>
+        <button onclick="cancelPendingBracket(true)" class="px-1.5 py-0.2 bg-white hover:bg-amber-50 border border-amber-300 rounded text-[10px] text-amber-900">取消</button>
       </span>
     </div>
   </div>
@@ -1039,6 +1043,7 @@ When urban planners integrate native flora into architectural infrastructure, ci
       tool: 'inspect',             // 'inspect' | 'pen' | 'vocab' | 'eraser'
       penColor: '#2563EB',
       penSymbolType: 'angle',      // 'angle' | 'paren' | 'square' | 'curly' | 'circle' | 'textcolor' | 'underline' | 'arrow' | 'freehand'
+      pendingBracket: null,        // { sentId, startIdx, openChar, closeChar, color, type }
       vocabSidebarVisible: true,
       chatSyncScope: 'paragraph'   // 'paragraph' | 'all'
     };
@@ -1511,6 +1516,7 @@ When urban planners integrate native flora into architectural infrastructure, ci
     function stepParagraph(delta) {
       const next = state.activeParagraphIdx + delta;
       if (next < 0 || next >= state.paragraphs.length) return;
+      cancelPendingBracket(false);
       state.activeParagraphIdx = next;
       const p = state.paragraphs[next];
       if (p) state.activeFolderId = p.folderId;
@@ -1660,6 +1666,63 @@ When urban planners integrate native flora into architectural infrastructure, ci
           pairId: pair.id
         });
       });
+
+      // Render temporary unclosed opening bracket if awaiting step 3 (closing stroke)
+      if (state.pendingBracket && state.pendingBracket.sentId === sent.id) {
+        const pb = state.pendingBracket;
+        const startW = sent.words[pb.startIdx];
+        if (startW) {
+          startW.openBrackets.push({
+            char: pb.openChar,
+            color: pb.color,
+            pairId: 'pending-open'
+          });
+        }
+      }
+    }
+
+    function updatePendingBracketBanner() {
+      const banner = document.getElementById('pending-bracket-banner');
+      const textEl = document.getElementById('pending-bracket-text');
+      const isPending = !!state.pendingBracket;
+
+      if (banner && textEl) {
+        if (isPending && state.tool === 'pen') {
+          const pb = state.pendingBracket;
+          const sent = findSentenceById(pb.sentId);
+          const wText = sent?.words?.[pb.startIdx]?.text || '';
+          textEl.textContent = `② 開始確定: ${pb.openChar} (${wText} の前) → ③ 終了位置をペンで書き込んで「${pb.closeChar}」を閉じてください`;
+          banner.classList.remove('hidden');
+          banner.classList.add('inline-flex');
+        } else {
+          banner.classList.add('hidden');
+          banner.classList.remove('inline-flex');
+        }
+      }
+
+      // Lock switching to another bracket type while an opening bracket is awaiting closure
+      document.querySelectorAll('.pen-sym-btn').forEach(btn => {
+        const sym = btn.dataset.penSym;
+        const isBracketType = ['angle', 'paren', 'square', 'curly'].includes(sym);
+        if (isPending && isBracketType && sym !== state.pendingBracket.type) {
+          btn.disabled = true;
+          btn.classList.add('opacity-40', 'cursor-not-allowed');
+        } else {
+          btn.disabled = false;
+          btn.classList.remove('opacity-40', 'cursor-not-allowed');
+        }
+      });
+    }
+
+    function cancelPendingBracket(notify = true) {
+      if (!state.pendingBracket) return;
+      const oldSentId = state.pendingBracket.sentId;
+      state.pendingBracket = null;
+      const sent = findSentenceById(oldSentId);
+      if (sent) rebuildSentenceBrackets(sent);
+      updatePendingBracketBanner();
+      renderWorkspace();
+      if (notify) showToast('開き括弧の配置を取り消しました');
     }
 
     function addNestedBracketPair(sentId, startIdx, endIdx, openChar, closeChar, color) {
@@ -2174,6 +2237,9 @@ When urban planners integrate native flora into architectural infrastructure, ci
     }
 
     function setTool(toolName) {
+      if (toolName !== 'pen' && state.pendingBracket) {
+        cancelPendingBracket(false);
+      }
       state.tool = toolName;
       window.getSelection()?.removeAllRanges();
       document.querySelectorAll('.align-active').forEach(el => el.classList.remove('align-active'));
@@ -2214,6 +2280,7 @@ When urban planners integrate native flora into architectural infrastructure, ci
         const info = map[toolName] || map.inspect;
         badge.innerHTML = `<span class="w-2 h-2 rounded-full ${info.dot}"></span><span>${info.text}</span>`;
       }
+      updatePendingBracketBanner();
     }
 
     function setPenColor(hex) {
@@ -2228,6 +2295,11 @@ When urban planners integrate native flora into architectural infrastructure, ci
     }
 
     function setPenSymbolType(symType) {
+      const isBracketType = ['angle', 'paren', 'square', 'curly'].includes(symType);
+      if (state.pendingBracket && isBracketType && symType !== state.pendingBracket.type) {
+        showToast(`先に「${state.pendingBracket.openChar}」の終了位置を書き込んで「${state.pendingBracket.closeChar}」を閉じるか、取消してください`);
+        return;
+      }
       state.penSymbolType = symType;
       document.querySelectorAll('.pen-sym-btn').forEach(btn => {
         const active = btn.dataset.penSym === symType;
@@ -2237,6 +2309,7 @@ When urban planners integrate native flora into architectural infrastructure, ci
           btn.className = 'pen-sym-btn px-2.5 py-1 rounded-lg bg-white text-slate-700 border border-slate-300 text-xs font-bold transition-all';
         }
       });
+      updatePendingBracketBanner();
     }
 
     const canvas = document.getElementById('annotation-canvas');
@@ -2245,49 +2318,57 @@ When urban planners integrate native flora into architectural infrastructure, ci
     let currentPoints = [];
 
     function resizeCanvas() {
+      if (!canvas) return;
       const paper = document.getElementById('workspace-paper');
-      if (!canvas || !paper || !ctx) return;
+      if (!paper) return;
       const rect = paper.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
-      canvas.width = Math.max(1, Math.floor(rect.width * dpr));
-      canvas.height = Math.max(1, Math.floor(rect.height * dpr));
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      canvas.width = rect.width * dpr;
+      canvas.height = rect.height * dpr;
+      if (ctx) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
       redrawCanvas();
     }
 
     function redrawCanvas() {
       if (!canvas || !ctx) return;
-      const paper = document.getElementById('workspace-paper');
-      const rect = paper.getBoundingClientRect();
-      ctx.clearRect(0, 0, rect.width, rect.height);
+      const dpr = window.devicePixelRatio || 1;
+      ctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
 
       const para = state.paragraphs[state.activeParagraphIdx];
-      const activeParaId = para ? para.id : null;
-      const visibleStrokes = state.strokes.filter(s => s.paraId === activeParaId);
+      const paraStrokes = para ? state.strokes.filter(s => s.paraId === para.id) : [];
 
-      visibleStrokes.forEach(s => drawStrokePath(s.points, s.color, s.width || 2.2));
+      paraStrokes.forEach(st => {
+        drawSmoothStroke(st.points, st.color, st.width || 2.2);
+      });
+
       if (isDrawing && currentPoints.length > 0) {
-        const previewColor = state.tool === 'vocab' ? '#F59E0B' : (state.tool === 'eraser' ? '#94A3B8' : state.penColor);
-        const previewWidth = state.tool === 'vocab' ? 12 : 2.2;
-        drawStrokePath(currentPoints, previewColor, previewWidth, state.tool === 'vocab' ? 0.35 : 0.85);
+        const previewColor = state.tool === 'vocab'
+          ? 'rgba(245, 158, 11, 0.55)'
+          : state.tool === 'eraser'
+            ? 'rgba(100, 116, 139, 0.45)'
+            : state.penColor;
+        const previewWidth = state.tool === 'vocab' ? 14 : 2.2;
+        drawSmoothStroke(currentPoints, previewColor, previewWidth);
       }
     }
 
-    function drawStrokePath(points, color, width, alpha = 1) {
+    function drawSmoothStroke(points, color, width) {
       if (!ctx || !points || points.length === 0) return;
       ctx.save();
-      ctx.globalAlpha = alpha;
       ctx.strokeStyle = color;
       ctx.lineWidth = width;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.beginPath();
       ctx.moveTo(points[0].x, points[0].y);
-      for (let i = 1; i < points.length; i++) {
-        ctx.lineTo(points[i].x, points[i].y);
-      }
       if (points.length === 1) {
-        ctx.lineTo(points[0].x + 0.5, points[0].y + 0.5);
+        ctx.lineTo(points[0].x + 0.1, points[0].y + 0.1);
+      } else {
+        for (let i = 1; i < points.length; i++) {
+          ctx.lineTo(points[i].x, points[i].y);
+        }
       }
       ctx.stroke();
       ctx.restore();
@@ -2297,7 +2378,7 @@ When urban planners integrate native flora into architectural infrastructure, ci
       const para = state.paragraphs[state.activeParagraphIdx];
       if (!para) return;
       pushUndoSnapshot();
-      state.strokes = state.strokes.filter(s => s.paraId !== para.id);
+      state.strokes = state.strokes.filter(st => st.paraId !== para.id);
       redrawCanvas();
       saveToLocalStorage(false);
       showToast('現在の段落の手書き自由線を消去しました');
@@ -2307,44 +2388,84 @@ When urban planners integrate native flora into architectural infrastructure, ci
       const rect = canvas.getBoundingClientRect();
       return {
         x: e.clientX - rect.left,
-        y: e.clientY - rect.top,
-        clientX: e.clientX,
-        clientY: e.clientY
+        y: e.clientY - rect.top
       };
     }
 
     function findTokensIntersectedByPoints(points) {
-      if (!points || points.length === 0) return [];
+      if (!canvas || !points || points.length === 0) return [];
       const rect = canvas.getBoundingClientRect();
-      const clientPts = points.map(p => ({ x: rect.left + p.x, y: rect.top + p.y }));
-      const minX = Math.min(...clientPts.map(p => p.x)) - 6;
-      const maxX = Math.max(...clientPts.map(p => p.x)) + 6;
-      const minY = Math.min(...clientPts.map(p => p.y)) - 8;
-      const maxY = Math.max(...clientPts.map(p => p.y)) + 8;
-
+      const hitSet = new Set();
       const tokens = Array.from(document.querySelectorAll('.word-token'));
-      const hit = tokens.filter(el => {
-        const r = el.getBoundingClientRect();
-        return !(r.right < minX || r.left > maxX || r.bottom < minY || r.top > maxY);
+
+      points.forEach(pt => {
+        const cx = rect.left + pt.x;
+        const cy = rect.top + pt.y;
+        tokens.forEach(el => {
+          const r = el.getBoundingClientRect();
+          if (cx >= r.left - 2 && cx <= r.right + 2 && cy >= r.top - 4 && cy <= r.bottom + 4) {
+            hitSet.add(el);
+          }
+        });
       });
 
-      if (hit.length > 0) return hit;
+      return Array.from(hitSet);
+    }
 
-      // Nearest fallback for tap
-      const center = clientPts[Math.floor(clientPts.length / 2)];
-      let bestEl = null;
-      let bestDist = 42;
+    function estimateWordIndexFromStroke(points, isOpening) {
+      if (!points || points.length === 0) return null;
+      const rect = canvas.getBoundingClientRect();
+      // Use start of stroke for opening bracket, end of stroke for closing bracket
+      const anchor = isOpening ? points[0] : points[points.length - 1];
+      const cx = rect.left + anchor.x;
+      const cy = rect.top + anchor.y;
+
+      const tokens = Array.from(document.querySelectorAll('.word-token'));
+      if (tokens.length === 0) return null;
+
+      // 1. Check direct hit on a word token
+      for (const el of tokens) {
+        const r = el.getBoundingClientRect();
+        if (cx >= r.left - 6 && cx <= r.right + 6 && cy >= r.top - 8 && cy <= r.bottom + 8) {
+          return {
+            sentId: el.dataset.sentId,
+            wordIdx: parseInt(el.dataset.wordIdx, 10)
+          };
+        }
+      }
+
+      // 2. Find tokens on the nearest visual line (vertical distance within line height)
+      let minVertDist = Infinity;
       tokens.forEach(el => {
         const r = el.getBoundingClientRect();
-        const cx = (r.left + r.right) / 2;
-        const cy = (r.top + r.bottom) / 2;
-        const dist = Math.hypot(center.x - cx, center.y - cy);
-        if (dist < bestDist) {
-          bestDist = dist;
+        const dy = cy < r.top ? r.top - cy : (cy > r.bottom ? cy - r.bottom : 0);
+        if (dy < minVertDist) minVertDist = dy;
+      });
+      if (minVertDist > 36) return null;
+
+      const lineTokens = tokens.filter(el => {
+        const r = el.getBoundingClientRect();
+        const dy = cy < r.top ? r.top - cy : (cy > r.bottom ? cy - r.bottom : 0);
+        return dy <= minVertDist + 10;
+      });
+
+      // Estimate gap position between adjacent words on the same line
+      let bestEl = lineTokens[0];
+      let bestScore = Infinity;
+      lineTokens.forEach(el => {
+        const r = el.getBoundingClientRect();
+        const targetEdge = isOpening ? r.left : r.right;
+        const dist = Math.abs(cx - targetEdge);
+        if (dist < bestScore) {
+          bestScore = dist;
           bestEl = el;
         }
       });
-      return bestEl ? [bestEl] : [];
+
+      return bestEl ? {
+        sentId: bestEl.dataset.sentId,
+        wordIdx: parseInt(bestEl.dataset.wordIdx, 10)
+      } : null;
     }
 
     function handlePenStrokeComplete(points) {
@@ -2366,6 +2487,78 @@ When urban planners integrate native flora into architectural infrastructure, ci
         return;
       }
 
+      const bracketMap = {
+        angle: ['<', '>'],
+        paren: ['(', ')'],
+        square: ['[', ']'],
+        curly: ['{', '}']
+      };
+
+      // 3-Step Bracket Placement Workflow:
+      // Step 1: Bracket type pre-selected (sym)
+      // Step 2: Estimate & place opening bracket (locks opening another bracket until closed)
+      // Step 3: Estimate & place closing bracket to complete the nested pair
+      if (bracketMap[sym]) {
+        const [openC, closeC] = bracketMap[sym];
+
+        if (!state.pendingBracket) {
+          // STEP 2: Estimate opening bracket position
+          const estStart = estimateWordIndexFromStroke(points, true);
+          if (!estStart) {
+            redrawCanvas();
+            showToast('括弧を開始したい単語の近くをペンで書き込んでください');
+            return;
+          }
+          state.pendingBracket = {
+            sentId: estStart.sentId,
+            startIdx: estStart.wordIdx,
+            openChar: openC,
+            closeChar: closeC,
+            color: state.penColor,
+            type: sym
+          };
+          const sent = findSentenceById(estStart.sentId);
+          if (sent) rebuildSentenceBrackets(sent);
+          updatePendingBracketBanner();
+          renderWorkspace();
+          showToast(`② 開始括弧「${openC}」を配置しました。続けて終了位置をペンで書き込んでください`);
+          return;
+        } else {
+          // STEP 3: Estimate closing bracket position (prevent opening a new bracket until closed)
+          const pb = state.pendingBracket;
+          const estEnd = estimateWordIndexFromStroke(points, false);
+          if (!estEnd) {
+            redrawCanvas();
+            showToast(`現在「${pb.openChar}」が開いています。先に終了位置をペンで書き込んでください`);
+            return;
+          }
+          if (estEnd.sentId !== pb.sentId) {
+            redrawCanvas();
+            showToast(`括弧は同じ文（S${(findSentenceById(pb.sentId)?.sIndex ?? 0) + 1}）の中で閉じてください`);
+            return;
+          }
+          if (estEnd.wordIdx < pb.startIdx) {
+            redrawCanvas();
+            showToast(`終了位置は開始位置（${pb.openChar}）より後ろの単語に書き込んでください`);
+            return;
+          }
+
+          const targetSentId = pb.sentId;
+          const startIdx = pb.startIdx;
+          const endIdx = estEnd.wordIdx;
+          const oChar = pb.openChar;
+          const cChar = pb.closeChar;
+          const bColor = pb.color;
+
+          state.pendingBracket = null;
+          updatePendingBracketBanner();
+          addNestedBracketPair(targetSentId, startIdx, endIdx, oChar, cChar, bColor);
+          redrawCanvas();
+          showToast(`③ 終了括弧「${cChar}」を配置し、入れ子括弧ペアを確定しました`);
+          return;
+        }
+      }
+
       const hitTokens = findTokensIntersectedByPoints(points);
       if (hitTokens.length === 0) {
         redrawCanvas();
@@ -2377,20 +2570,6 @@ When urban planners integrate native flora into architectural infrastructure, ci
       const indices = sameSent.map(el => parseInt(el.dataset.wordIdx, 10));
       const startIdx = Math.min(...indices);
       const endIdx = Math.max(...indices);
-
-      const bracketMap = {
-        angle: ['<', '>'],
-        paren: ['(', ')'],
-        square: ['[', ']'],
-        curly: ['{', '}']
-      };
-
-      if (bracketMap[sym]) {
-        const [openC, closeC] = bracketMap[sym];
-        addNestedBracketPair(sentId, startIdx, endIdx, openC, closeC, state.penColor);
-        redrawCanvas();
-        return;
-      }
 
       const sent = findSentenceById(sentId);
       if (!sent) return;
